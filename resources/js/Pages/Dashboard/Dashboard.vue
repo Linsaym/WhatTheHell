@@ -1,7 +1,6 @@
 <script setup>
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
-import {Head} from '@inertiajs/vue3';
-import {Link} from '@inertiajs/vue3';
+import {Head, Link} from '@inertiajs/vue3';
 import {onMounted, onUnmounted, ref} from 'vue';
 
 // Частицы для фона
@@ -74,7 +73,7 @@ onMounted(() => {
 </script>
 
 <template>
-    <Head title="What the Hell — Сильнейшая PVE Гильдия"/>
+    <Head title="Архив гильдии"/>
 
     <AuthenticatedLayout>
         <div class="relative min-h-[80vh] flex items-center overflow-hidden">
@@ -90,9 +89,8 @@ onMounted(() => {
                     <!-- ГЛАВНЫЙ ЗАГОЛОВОК -->
                     <div class="mb-16">
                         <h1 class="text-2xl sm:text-3xl lg:text-4xl font-bold text-white tracking-wide">
-                            Сайт сильнейшей
-                            <span class="gradient-text animate-gradient">PVE гильдии</span>
-                            в игре
+                            <span class="gradient-text animate-gradient">Архив гильдии</span>
+                            из игры
                             <span class="text-orange-500">Royal Quest</span>
                         </h1>
 
@@ -117,9 +115,7 @@ onMounted(() => {
                         <div
                             class="bg-gray-900/40 backdrop-blur-sm rounded-2xl p-8 sm:p-10  text-center">
                             <p class="text-gray-300 text-lg sm:text-xl mb-8 leading-relaxed">
-                                <span
-                                    class="block mt-1">На этом сайте собраны гайды и инструменты, для сообщества.</span>
-                                Они доступно каждому — независимо в гильдии вы или нет.
+                                Здесь сохранились гайды по Royal Quest и таймер возрождения боссов.
                             </p>
 
                             <Link :href="route('guides')"

@@ -2,163 +2,112 @@
 
 namespace App\Http\Controllers;
 
-use App\Http\Requests\BossRequest;
 use App\Models\Boss;
 use App\Models\BossDeathLog;
 use App\Models\UserBossesHiddenRelation;
 use Carbon\Carbon;
+use Carbon\CarbonInterface;
+use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
+use Inertia\Response;
 
 class BossController extends Controller
 {
-    public function getAllShowedBosses(int $userId)
+    public function index(Request $request): Response
     {
-        return Boss::whereDoesntHave('hiddenRelations', function ($query) use ($userId) {
-            $query->where('user_id', $userId);
-        })->get();
+        return Inertia::render('Timer/Timer', $this->bossLists($request->user()->id));
     }
 
-    public function getAllShowedBossesRequest(Request $request)
+    public function visible(Request $request): JsonResponse
+    {
+        return response()->json(['bosses' => $this->visibleBosses($request->user()->id)]);
+    }
+
+    public function markDead(int $id, Request $request): JsonResponse
+    {
+        return $this->recordDeath($id, $request->user()->id, now(), 'По кнопке "Умер!"');
+    }
+
+    public function setDeathTime(int $id, Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'time_of_death' => ['required', 'date'],
+            'comment' => ['nullable', 'string', 'max:255'],
+        ]);
+
+        $deathTime = Carbon::parse($data['time_of_death'])->setTimezone(config('app.timezone'));
+
+        return $this->recordDeath($id, $request->user()->id, $deathTime, $data['comment'] ?? '');
+    }
+
+    public function hide(int $id, Request $request): JsonResponse
     {
         $userId = $request->user()->id;
 
-        return response()->json(
-            [
-                "bosses" => Boss::whereDoesntHave('hiddenRelations', function ($query) use ($userId) {
-                    $query->where('user_id', $userId);
-                })->get()
-            ]
-        );
+        DB::transaction(function () use ($id, $userId) {
+            Boss::query()->lockForUpdate()->findOrFail($id);
+
+            UserBossesHiddenRelation::firstOrCreate(['user_id' => $userId, 'boss_id' => $id]);
+        });
+
+        return $this->updatedLists($userId);
     }
 
-    public function getAllHiddenBosses(int $userId)
-    {
-        return Boss::whereHas('hiddenRelations', function ($query) use ($userId) {
-            $query->where('user_id', $userId);
-        })->get();
-    }
-
-    public function index()
-    {
-        $userId = auth()->user()->id;
-
-        return Inertia::render('Timer/Timer', [
-            'bosses' => $this->getAllShowedBosses($userId),
-            'hiddenBosses' => $this->getAllHiddenBosses($userId)
-        ]);
-    }
-
-    public function updateTimeOfDeath(int $id, Request $request)
+    public function unhide(int $id, Request $request): JsonResponse
     {
         $userId = $request->user()->id;
-        $boss = Boss::findOrFail($id);
 
-        //Логирование
-        BossDeathLog::create([
-            'boss_id' => $id,
-            'old_time_to_death' => $boss->time_to_death,
-            'new_time_to_death' => now(),
-            'comment' => 'По кнопке "Умер!"',
-            'user_id' => $userId,
-        ]);
+        UserBossesHiddenRelation::where(['user_id' => $userId, 'boss_id' => $id])->delete();
 
-        $boss->update([
-            'time_to_death' => now(),
-            'comment' => 'По кнопке "Умер!"'
-        ]);
-
-        return response()->json([
-            "result" => 'success',
-            'bosses' => $this->getAllShowedBosses($userId),
-            'hiddenBosses' => $this->getAllHiddenBosses($userId)
-        ]);
+        return $this->updatedLists($userId);
     }
 
-    public function setCurrentlyTimeOfDeath(int $id, Request $request)
+    public function history(int $id): JsonResponse
     {
-        $userId = $request->user()->id;
-        $boss = Boss::findOrFail($id);
-
-        $timeOfDeath = $request->input('time_of_death');
-
-        //Логирование
-        BossDeathLog::create([
-            'boss_id' => $id,
-            'old_time_to_death' => $boss->time_to_death,
-            'new_time_to_death' => Carbon::parse($timeOfDeath)->format('Y-m-d H:i:s'),
-            'comment' => $request->input('comment') ?? '',
-            'user_id' => $userId,
-        ]);
-
-        $boss->update([
-            'time_to_death' => $timeOfDeath,
-            'comment' => $request->input('comment') ?? ''
-        ]);
-
-        return response()->json([
-            "result" => 'success',
-            'bosses' => $this->getAllShowedBosses($userId),
-            'hiddenBosses' => $this->getAllHiddenBosses($userId)
-        ]);
+        return response()->json(BossDeathLog::where('boss_id', $id)
+            ->with('user:id,name')
+            ->latest('id')
+            ->limit(10)
+            ->get());
     }
 
-    public function hideBoss(int $boss_id, Request $request)
+    private function recordDeath(int $bossId, int $userId, CarbonInterface $deathTime, string $comment): JsonResponse
     {
-        $userId = $request->user()->id;
-        UserBossesHiddenRelation::create([
-            'user_id' => $userId,
-            'boss_id' => $boss_id,
-        ]);
-        return response()->json([
-            "result" => 'success',
-            'bosses' => $this->getAllShowedBosses($userId),
-            'hiddenBosses' => $this->getAllHiddenBosses($userId)
-        ]);
+        DB::transaction(function () use ($bossId, $userId, $deathTime, $comment) {
+            $boss = Boss::query()->lockForUpdate()->findOrFail($bossId);
+
+            BossDeathLog::create([
+                'boss_id' => $boss->id,
+                'old_time_to_death' => $boss->time_to_death,
+                'new_time_to_death' => $deathTime,
+                'comment' => $comment,
+                'user_id' => $userId,
+            ]);
+
+            $boss->update(['time_to_death' => $deathTime, 'comment' => $comment]);
+        });
+
+        return $this->updatedLists($userId);
     }
 
-    public function deleteBossFromHideList(int $boss_id, Request $request)
+    private function visibleBosses(int $userId): Collection
     {
-        $userId = $request->user()->id;
-        UserBossesHiddenRelation::where([
-            'user_id' => $userId,
-            'boss_id' => $boss_id
-        ])->delete();
-        return response()->json([
-            "result" => 'success',
-            'bosses' => $this->getAllShowedBosses($userId),
-            'hiddenBosses' => $this->getAllHiddenBosses($userId)
-        ]);
+        return Boss::whereDoesntHave('hiddenRelations', fn ($query) => $query->where('user_id', $userId))->get();
     }
 
-    public function getBossHistory(int $boss_id)
+    private function bossLists(int $userId): array
     {
-        return response()->json(
-            BossDeathLog::where('boss_id', $boss_id)->orderBy('created_at', 'desc')->with('user')->limit(10)->get()
-        );
+        return [
+            'bosses' => $this->visibleBosses($userId),
+            'hiddenBosses' => Boss::whereHas('hiddenRelations', fn ($query) => $query->where('user_id', $userId))->get(),
+        ];
     }
 
-    public function store(BossRequest $request)
+    private function updatedLists(int $userId): JsonResponse
     {
-        return Boss::create($request->validated());
-    }
-
-    public function show(Boss $boss)
-    {
-        return $boss;
-    }
-
-    public function update(BossRequest $request, Boss $boss)
-    {
-        $boss->update($request->validated());
-
-        return $boss;
-    }
-
-    public function destroy(Boss $boss)
-    {
-        $boss->delete();
-
-        return response()->json();
+        return response()->json(['result' => 'success', ...$this->bossLists($userId)]);
     }
 }

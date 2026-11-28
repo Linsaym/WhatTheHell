@@ -1,13 +1,13 @@
 {
-    "name": "laravel/laravel",
+    "name": "linsaym/what-the-hell",
     "type": "project",
-    "description": "The skeleton application for the Laravel framework.",
-    "keywords": ["laravel", "framework"],
+    "description": "Guild site and boss respawn timer for Royal Quest.",
+    "keywords": ["royal-quest", "guild", "boss-timer"],
     "license": "MIT",
     "require": {
         "php": "^8.2",
-        "inertiajs/inertia-laravel": "^1.0",
-        "laravel/framework": "^11.9",
+        "inertiajs/inertia-laravel": "^1.3.4",
+        "laravel/framework": "^12.0",
         "laravel/sanctum": "^4.0",
         "laravel/tinker": "^2.9",
         "tightenco/ziggy": "^2.0"

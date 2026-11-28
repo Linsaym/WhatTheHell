@@ -1,322 +1,168 @@
 <script setup>
-import {Head} from '@inertiajs/vue3';
-import AuthenticatedLayout from "@/Layouts/AuthenticatedLayout.vue";
-import {Tabs, TabsContent, TabsList, TabsTrigger} from "@/Components/ui/tabs/index.js";
-import moment from "moment";
-import MyTooltip from "@/Components/func/MyTooltip.vue";
-import {Button} from "@/Components/ui/button/index.js";
-import {useToast} from "vue-toastification";
+import { Head } from '@inertiajs/vue3';
+import axios from 'axios';
+import moment from 'moment';
+import { onMounted, onUnmounted, ref } from 'vue';
+import { useToast } from 'vue-toastification';
 import 'vue-toastification/dist/index.css';
-import {onMounted, onUnmounted, ref} from "vue";
-import {
-    Dialog,
-    DialogClose,
-    DialogContent,
-    DialogDescription,
-    DialogFooter,
-    DialogHeader,
-    DialogTitle,
-    DialogTrigger
-} from "@/Components/ui/dialog/index.js"
-import {Input} from '@/Components/ui/input'
-import {Label} from '@/Components/ui/label'
-import {
-    DropdownMenu,
-    DropdownMenuContent,
-    DropdownMenuItem,
-    DropdownMenuTrigger
-} from "@/Components/ui/dropdown-menu/index.js";
-import {Select, SelectContent, SelectItem, SelectTrigger, SelectValue} from "@/Components/ui/select"
 
-const toast = useToast();
-
-
-const formatTime = time => moment(time).format('DD.MM.YYYY HH:mm:ss')
-
+import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout.vue';
+import MyTooltip from '@/Components/func/MyTooltip.vue';
+import { Button } from '@/Components/ui/button';
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/Components/ui/dialog';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/Components/ui/dropdown-menu';
+import { Input } from '@/Components/ui/input';
+import { Label } from '@/Components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/Components/ui/select';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/Components/ui/tabs';
+import { calculateBossTimers } from './bossTimers.js';
 
 const props = defineProps({
-    bosses: {
-        type: Array
-    },
-    hiddenBosses: {
-        type: Array
-    }
+    bosses: { type: Array, required: true },
+    hiddenBosses: { type: Array, required: true },
 });
 
-//TODO добавить подгрузку из localStorage
-const voiceMode = ref('girl') // 'off' | 'girl'
+const toast = useToast();
+const formatTime = (time) => moment(time).format('DD.MM.YYYY HH:mm:ss');
+const currentDateTime = () => moment().format('YYYY-MM-DDTHH:mm:ss');
 
-const playedSounds = new Set();
+const bossList = ref(props.bosses);
+const hiddenBossList = ref(props.hiddenBosses);
+const time = ref(currentDateTime());
+const comment = ref('');
+const voiceMode = ref('girl');
+const isHistoryModalOpen = ref(false);
+const bossHistory = ref([]);
+const bossBeingEdited = ref(null);
+const isEditModalOpen = ref(false);
+const isSaving = ref(false);
+const lastPlayed = new Map();
+const soundOffsets = new Map([[300, 300], [60, 60], [1, 0]]);
+let interval;
 
-const playSound = async (boss, timeLeft) => {
-    if (voiceMode.value === 'off') return
+async function playRespawnSound(boss) {
+    const offset = soundOffsets.get(boss.secondsLeft);
+    if (voiceMode.value === 'off' || offset === undefined) return;
 
-    const normalizedTimeLeft = [0, 60, 300].find(t => Math.abs(timeLeft - t) <= 2);
-    if (normalizedTimeLeft === undefined) return; // обрываем, если не подошло
+    const key = `${boss.id}:${offset}`;
+    if (lastPlayed.get(key) === boss.respawnAt) return;
+    lastPlayed.set(key, boss.respawnAt);
 
-    const soundKey = `${boss}_${normalizedTimeLeft}`;
-    if (playedSounds.has(soundKey)) return;
-
-    const url = `/assets/sounds/${boss}${normalizedTimeLeft}.ogg`
+    const url = `/assets/sounds/${encodeURIComponent(boss.name)}${offset}.ogg`;
     try {
-        const res = await fetch(url, {method: 'HEAD'})
-        if (!res.ok) return
-        playedSounds.add(soundKey);
-        await new Audio(url).play()
-        setTimeout(() => playedSounds.delete(soundKey), 3000);
-    } catch (e) {
-        console.error('Ошибка:', e)
+        const response = await fetch(url, { method: 'HEAD' });
+        if (response.ok) await new Audio(url).play();
+    } catch (error) {
+        console.warn('Не удалось воспроизвести уведомление', error);
     }
 }
 
-
-const bossList = ref(props.bosses)
-const hiddenBossList = ref(props.hiddenBosses)
-const time = ref(moment().format('YYYY-MM-DDTHH:mm:ss'))
-const comment = ref('')
-
-
-const isHistoryModalOpen = ref(false)
-const bossHistory = ref([])
-const refreshBossList = async () => {
-    try {
-        const {data} = await axios.get(route('api.get-bosses'));
-        bossList.value = addFieldsInBossList(data.bosses);
-        hiddenBossList.value = data.hiddenBosses;
-    } catch (e) {
-        console.error('Ошибка обновления списка:', e);
-        toast.error('Не удалось обновить список');
-    }
+function updateRespawnTimers() {
+    bossList.value = calculateBossTimers(bossList.value);
+    bossList.value.forEach(playRespawnSound);
 }
 
-const openModal = () => {
-    time.value = moment().format('YYYY-MM-DDTHH:mm:ss')
+function getBackground(boss) {
+    if (boss.status === 'Respawn') return 'respawn-bg';
+    if (boss.status === 'lost') return 'lost-bg';
+    return boss.cd === 0 ? 'simple-bg' : 'almost-lost-bg';
 }
-/**
- * @typedef {Object} Boss
- * @property {string} time_to_death - Время смерти босса
- * @property {string} respawn - Время через которое появиться босс в формате '02:00:00'
- * @property {string|number} cd - сколько раз босс по КД
- * @property {string} respawnTime - Время когда босс появится
- * @property {string} timeLeft - Сколько времени осталось до появления босса в формате '02:00:00'
- */
-
-/**
- * Добавляет поля "оставшегося времени и респавна босса"
- * @param {Boss} boss - Объект босса
- */
-const addFieldsToBoss = (boss) => {
-    const now = moment();
-    let deathTime = moment(boss.time_to_death); //Время когда босс умер
-    let respawnTime = moment(deathTime).add(moment.duration(boss.respawn)); //Время когда босс должен появиться
-
-    // Считаем количество раз, сколько босс пропущен
-    let cdCount = 0;
-
-
-    //TODO вынести этот блок в функцию или избавиться от него. Захуя он? Для тестирования можно добавить босса с респавном 5:05
-    // Если разница между текущим временем и респавном <= 5 минут, то показываем '00:00:00' и cd = '-'
-    let secondsLeft = respawnTime.diff(now, 'seconds');
-    if (secondsLeft >= -300 && secondsLeft <= 0) {
-        return {
-            ...boss,
-            timeLeft: '00:00:00',
-            cd: cdCount,
-            status: 'Respawn',
-            //comment: `Реснулся ${secondsLeft} секунд назад!`,
-            respawnTime: respawnTime.format('HH:mm:ss'),
-        };
-    }
-
-    while (now.isAfter(respawnTime) && cdCount < 5) {
-        let deathTime = respawnTime;//Новое предположительное время смерти для расчёта времени появления (используется только в расчётах, нигде не отображается)
-        respawnTime = moment(deathTime).add(moment.duration(boss.respawn));
-        cdCount++;
-    }
-
-    // Я продублировал эту логику, чтобы она работала и на боссов по кд
-    // Если разница между текущим временем и респавном <= 5 минут, то показываем '00:00:00' и cd = '-'
-    secondsLeft = respawnTime.diff(now, 'seconds');
-    if (secondsLeft === 300) {
-        playSound(boss.name, 300)
-    } else if (secondsLeft === 60) {
-        playSound(boss.name, 60)
-    } else if (secondsLeft === 1) {
-        playSound(boss.name, 1)
-    }
-    if (secondsLeft >= -300 && secondsLeft <= 0) {
-        return {
-            ...boss,
-            timeLeft: '00:00:00',
-            cd: cdCount,
-            status: 'Respawn',
-            //comment: `Реснулся ${secondsLeft} секунд назад!`,
-            respawnTime: respawnTime.format('HH:mm:ss'),
-        };
-    }
-
-    // Если прошло 5 циклов КД, считаем, что респавн потерян
-    if (cdCount >= 5) {
-        return {...boss, timeLeft: 'Lost', status: 'lost', cd: cdCount, respawnTime: 'Lost'};
-    }
-
-
-    return {
-        ...boss,
-        respawnTime: respawnTime.format('HH:mm:ss'),
-        status: 'lifeless',
-        timeLeft: moment(respawnTime.diff(now)).utc().format('HH:mm:ss'),
-        cd: cdCount
-    }
-}
-
-/**
- * Добавляет поля к каждому боссу в списке и сортирует их.
- * @param {Array.<Boss>} list - Список боссов.
- * @returns {Array.<Boss>} - Отсортированный список с добавленными полями.
- */
-const addFieldsInBossList = (list) => {
-    return list.map(boss => {
-        return addFieldsToBoss(boss);
-    }).sort((a, b) => {
-        // Специальные случаи для "Lost" и "00:00:00"
-        if (a.timeLeft === b.timeLeft) return 0;
-        if (a.timeLeft === 'Lost') return 1; // 'Lost' всегда в конце
-        if (b.timeLeft === 'Lost') return -1;
-        if (a.timeLeft === '00:00:00') return -1; // '00:00:00' всегда раньше
-        if (b.timeLeft === '00:00:00') return 1;
-
-        // Сортировка по времени (от меньшего к большему)
-        return moment.duration(a.timeLeft).asMilliseconds() - moment.duration(b.timeLeft).asMilliseconds();
-    });
-}
-
-const updateRespawnTimers = () => {
-    bossList.value = addFieldsInBossList(bossList.value)
-}
-
-
-//Возвращает фон для плашки босса
-const getBackground = (boss) => {
-    const cd = boss.cd
-    if (boss.status === 'Respawn') //Если босс только что появился
-        return 'respawn-bg';
-    else if (cd === 0)
-        return 'simple-bg';
-    else if (cd === 5) //Если кд равно 5, значит респ утерян
-        return 'lost-bg';
-    else if (cd >= 1) //Если кд между 1 и 5, значит респ "почти" утерян
-        return 'almost-lost-bg';
-}
-
 
 onMounted(() => {
-    const interval = setInterval(updateRespawnTimers, 1000);
-    updateRespawnTimers(); // Первоначальный расчет
-
-    // Пулим всех боссов через апишку (шобы не перезагружать страницу)
-    //const refreshInterval = setInterval(refreshBossList, 10000);
-
-    // Очищаем интервал при удалении компонента
-    onUnmounted(() => {
-        clearInterval(interval);
-        //clearInterval(refreshInterval);
-    });
+    updateRespawnTimers();
+    interval = setInterval(updateRespawnTimers, 1000);
 });
+onUnmounted(() => clearInterval(interval));
 
+function editDeathTime(boss) {
+    bossBeingEdited.value = boss;
+    time.value = currentDateTime();
+    comment.value = '';
+    isEditModalOpen.value = true;
+}
 
-//api start
-async function setNewDeathTime(id) {
-    // Проверяем, что переданное время, не больше текущего
-    // TODO переделать на селект где можно выбрать сегодня/завтра
-    const currentDate = new Date();
-    const enteredDate = new Date(time.value);
-    if (enteredDate > currentDate) {
-        toast.error('Кажется вы из будущего. Мы вам не доверяем');
+async function updateBossLists(sendRequest, successMessage, errorMessage) {
+    try {
+        const { data } = await sendRequest();
+        bossList.value = data.bosses;
+        hiddenBossList.value = data.hiddenBosses;
+        updateRespawnTimers();
+        toast.success(successMessage);
+        return true;
+    } catch (error) {
+        console.error(errorMessage, error);
+        toast.error(errorMessage);
+        return false;
+    }
+}
+
+async function setNewDeathTime() {
+    const enteredTime = moment(time.value);
+    if (!enteredTime.isValid() || enteredTime.isAfter(moment())) {
+        toast.error('Укажите корректное время в прошлом');
         return;
     }
 
-    try {
-        const {data} = await axios.put(route('api.set-currently-time-death', [id]), {
-            'time_of_death': moment(time.value).utc().toISOString(),
-            'comment': comment.value
-        });
-        bossList.value = addFieldsInBossList(data.bosses)
-        hiddenBossList.value = data.hiddenBosses
-        comment.value = ''
-        toast.success('Время успешно обновлено!');
-    } catch (e) {
-        console.log(e)
-        toast.error('Не удалось :(');
-    }
+    isSaving.value = true;
+    const saved = await updateBossLists(
+        () => axios.put(route('api.set-currently-time-death', bossBeingEdited.value.id), {
+            time_of_death: enteredTime.toISOString(),
+            comment: comment.value,
+        }),
+        'Время обновлено',
+        'Не удалось изменить время',
+    );
+    isSaving.value = false;
+    if (saved) isEditModalOpen.value = false;
 }
 
 async function dropTime(id) {
-    // Я просто записываю босса на 3 дня назад
-    try {
-        const {data} = await axios.put(route('api.set-currently-time-death', [id]), {
-            'time_of_death': moment().subtract(3, 'days').toISOString(),
-            'comment': 'Респ утерян'
-        });
-        bossList.value = addFieldsInBossList(data.bosses)
-        hiddenBossList.value = data.hiddenBosses
-        comment.value = ''
-        toast.success('Теперь респ потерян...');
-    } catch (e) {
-        console.log(e)
-        toast.error('Не удалось :(');
-    }
+    await updateBossLists(
+        () => axios.put(route('api.set-currently-time-death', id), {
+            time_of_death: moment().subtract(3, 'days').toISOString(),
+            comment: 'Респ утерян',
+        }),
+        'Респ помечен как потерянный',
+        'Не удалось сбросить таймер',
+    );
 }
 
 async function setDieNow(id) {
-    const {data} = await axios.put(route('api.boss-die', id))
-    bossList.value = addFieldsInBossList(data.bosses)
-    hiddenBossList.value = data.hiddenBosses
-    toast.success('Время успешно обновлено!', {timeout: 1000});
+    await updateBossLists(
+        () => axios.put(route('api.boss-die', id)),
+        'Время обновлено',
+        'Не удалось отметить убийство',
+    );
 }
 
-const addBossInHiddenList = async (id) => {
+async function addBossInHiddenList(id) {
+    await updateBossLists(
+        () => axios.post(route('api.hide-boss', id)),
+        'Босс скрыт',
+        'Не удалось скрыть босса',
+    );
+}
+
+async function deleteBossFromHiddenList(id) {
+    await updateBossLists(
+        () => axios.delete(route('api.delete-boss-from-hide-list', id)),
+        'Босс снова отображается',
+        'Не удалось вернуть босса в список',
+    );
+}
+
+async function getBossHistory(id) {
     try {
-        const {data} = await axios.post(route('api.hide-boss', id))
-        bossList.value = addFieldsInBossList(data.bosses)
-        hiddenBossList.value = data.hiddenBosses
-        toast.success('Теперь вы больше не увидите его :3');
-    } catch (e) {
-        console.log(e)
-        toast.error('Не удалось скрыть босса')
+        const { data } = await axios.get(route('api.boss-history', id));
+        bossHistory.value = data;
+        isHistoryModalOpen.value = true;
+    } catch (error) {
+        console.error('Не удалось получить историю', error);
+        toast.error('Не удалось получить историю');
     }
 }
 
-const deleteBossFromHiddenList = async (id) => {
-    try {
-        const {data} = await axios.delete(route('api.delete-boss-from-hide-list', id))
-        bossList.value = addFieldsInBossList(data.bosses)
-        hiddenBossList.value = data.hiddenBosses
-        toast.success('Теперь босс будет снова отображаться :3');
-    } catch (e) {
-        console.log(e)
-        toast.error('Не удалось вернуть босса в список')
-    }
-}
-
-const getBossHistory = async (id) => {
-    try {
-        const {data} = await axios.get(route('api.boss-history', id))
-        bossHistory.value = data
-        isHistoryModalOpen.value = true
-    } catch (e) {
-        console.log(e)
-        toast.error('Не удалось получить историю')
-        isHistoryModalOpen.value = false
-    }
-}
-
-//api end
-
-const isUseDieBtn = (boss) => {
-    return boss.comment && boss.comment !== 'По кнопке \"Умер!\"'
-}
-
+const hasCustomComment = (boss) => Boolean(boss.comment && boss.comment !== 'По кнопке "Умер!"');
 </script>
 
 <template>
@@ -373,7 +219,7 @@ const isUseDieBtn = (boss) => {
                                 </div>
                             </div>
                             <TabsContent value="showed">
-                                <div v-for="(boss, index) in bossList" :key="boss.id"
+                                <div v-for="boss in bossList" :key="boss.id"
                                      class="px-3  rounded mb-2 flex align-middle gap-4 text-xl items-center"
                                      :class="getBackground(boss)">
                                     <div>
@@ -397,9 +243,9 @@ const isUseDieBtn = (boss) => {
                                             <template v-slot:main>
                                                 <div style="position: relative">
                                                     {{ boss.respawnTime }}
-                                                    <p v-if="boss.cd !== 5 && boss.cd !== 'Реснулся!'"
+                                                    <p v-if="boss.status !== 'lost'"
                                                        style="position: absolute; right: -41px;top: -12px; font-size: 15px; display: block;width: 40px; text-align: left">
-                                                        <span v-if="isUseDieBtn(boss)">💬</span>
+                                                        <span v-if="hasCustomComment(boss)">💬</span>
                                                         <span v-if="boss.cd" class="text-gray-400">{{ boss.cd }}</span>
                                                     </p>
 
@@ -429,61 +275,21 @@ const isUseDieBtn = (boss) => {
                                     </div>
                                     <div class="flex gap-4 ml-auto my-auto align-middle">
                                         <Button variant="secondary" @click="setDieNow(boss.id)">Умер!</Button>
-                                        <Dialog>
-                                            <DialogTrigger>
-                                                <Button variant="secondary" @click="openModal">
-                                                    Указать точное время
-                                                </Button>
-                                            </DialogTrigger>
-                                            <DialogContent class="sm:max-w-[525px]">
-                                                <DialogHeader>
-                                                    <DialogTitle class="text-center">
-                                                        Указать точное время смерти
-                                                    </DialogTitle>
-                                                    <DialogDescription class="text-center">
-                                                        Помни, на тебе большая ответственность
-                                                    </DialogDescription>
-                                                </DialogHeader>
-                                                <div class="grid gap-4 py-4">
-                                                    <div class="grid grid-cols-4 items-center gap-4">
-                                                        <Label>Время cмерти</Label>
-                                                        <Input
-                                                            id="time_to_death"
-                                                            type="datetime-local"
-                                                            class="col-span-3"
-                                                            v-model="time"
-                                                            step="1"
-                                                        />
-                                                    </div>
-                                                    <div class="grid grid-cols-4 items-center gap-4">
-                                                        <Label>Комментарий</Label>
-                                                        <Input v-model="comment" maxlength="40" id="comment"
-                                                               name="comment"
-                                                               class="col-span-3"/>
-                                                    </div>
-                                                </div>
-                                                <DialogFooter>
-                                                    <DialogClose>
-                                                        <Button type="submit" @click="setNewDeathTime(boss.id)">
-                                                            Сохранить
-                                                        </Button>
-                                                    </DialogClose>
-                                                </DialogFooter>
-                                            </DialogContent>
-                                        </Dialog>
+                                        <Button variant="secondary" @click="editDeathTime(boss)">
+                                            Указать точное время
+                                        </Button>
                                         <DropdownMenu>
                                             <DropdownMenuTrigger as-child>
                                                 <Button variant="secondary">⋮</Button>
                                             </DropdownMenuTrigger>
                                             <DropdownMenuContent class="w-56">
-                                                <DropdownMenuItem
-                                                    @click="getBossHistory(boss.id)">
+                                                <DropdownMenuItem @select="getBossHistory(boss.id)">
                                                     История изменений
                                                 </DropdownMenuItem>
-                                                <DropdownMenuItem @click="dropTime(boss.id)">
+                                                <DropdownMenuItem @select="dropTime(boss.id)">
                                                     Респ утерян
                                                 </DropdownMenuItem>
-                                                <DropdownMenuItem @click="addBossInHiddenList(boss.id)">
+                                                <DropdownMenuItem @select="addBossInHiddenList(boss.id)">
                                                     Скрыть
                                                 </DropdownMenuItem>
                                             </DropdownMenuContent>
@@ -492,7 +298,7 @@ const isUseDieBtn = (boss) => {
                                 </div>
                             </TabsContent>
                             <TabsContent value="hidden">
-                                <div v-for="(boss, index) in hiddenBossList" :key="boss.id"
+                                <div v-for="boss in hiddenBossList" :key="boss.id"
                                      class="px-3  rounded mb-2 flex align-middle gap-4 text-xl items-center">
                                     <div>
                                         <img class="w-16 h-16 object-cover"
@@ -508,9 +314,28 @@ const isUseDieBtn = (boss) => {
                                 </div>
                             </TabsContent>
                         </Tabs>
-                        <!-- Модалка с историей -->
-                        <Dialog :open="isHistoryModalOpen"
-                                @update:open="(value)=>isHistoryModalOpen=value">
+                        <Dialog v-model:open="isEditModalOpen">
+                            <DialogContent class="sm:max-w-[525px]">
+                                <DialogHeader>
+                                    <DialogTitle>Указать время смерти</DialogTitle>
+                                    <DialogDescription>{{ bossBeingEdited?.name }}</DialogDescription>
+                                </DialogHeader>
+                                <form class="grid gap-4" @submit.prevent="setNewDeathTime">
+                                    <div class="grid gap-2">
+                                        <Label for="time-to-death">Время смерти</Label>
+                                        <Input id="time-to-death" v-model="time" type="datetime-local" step="1" required />
+                                    </div>
+                                    <div class="grid gap-2">
+                                        <Label for="death-comment">Комментарий</Label>
+                                        <Input id="death-comment" v-model="comment" maxlength="40" />
+                                    </div>
+                                    <DialogFooter>
+                                        <Button type="submit" :disabled="isSaving">Сохранить</Button>
+                                    </DialogFooter>
+                                </form>
+                            </DialogContent>
+                        </Dialog>
+                        <Dialog v-model:open="isHistoryModalOpen">
                             <DialogContent
                                 class="sm:max-w-[700px] bg-gradient-to-br from-gray-900 to-gray-800 border border-gray-700 shadow-2xl p-4">
                                 <DialogHeader class="border-b border-gray-700 pb-3">
@@ -523,66 +348,26 @@ const isUseDieBtn = (boss) => {
                                     </DialogDescription>
                                 </DialogHeader>
 
-                                <!-- Заголовки колонок -->
-                                <div
-                                    class="grid grid-cols-3 gap-2 px-2 py-2 border-b border-gray-700/50 text-xs font-semibold text-gray-500 uppercase tracking-wider">
-                                    <div class="text-left">Время на которое изменили</div>
-                                    <div class="text-center">Кто изменил</div>
-                                    <div class="text-right">Когда изменил</div>
-                                </div>
-
-                                <div class="py-3 max-h-[350px] overflow-y-auto custom-scrollbar">
-                                    <div v-if="bossHistory.length === 0" class="text-center text-gray-500 py-6">
-                                        <span class="text-3xl block mb-2">📭</span>
-                                        <span class="text-base">История пуста</span>
-                                    </div>
-                                    <ul class="space-y-2.5">
-                                        <li v-for="(edit, index) in bossHistory"
-                                            :key="index"
-                                            class="mr-4 grid grid-cols-3 gap-2 items-center p-2.5 rounded-lg bg-gray-800/50 hover:bg-gray-700/50 transition-all duration-200 border border-gray-700/50 hover:border-gray-600">
-
-                                            <!-- Колонка 1: Время на которое указали -->
-                                            <div class="flex items-center gap-2">
-                        <span class="text-blue-400 font-mono text-base font-semibold whitespace-nowrap">
-                            {{ formatTime(edit.new_time_to_death) }}
-                        </span>
-                                            </div>
-
-                                            <!-- Колонка 2: Кто указал -->
-                                            <div class="flex justify-center">
-                                                <MyTooltip>
-                                                    <template v-slot:main>
-                                                        <div
-                                                            class="flex items-center gap-1.5 px-3 py-1 rounded-full bg-gray-700/50">
-                                    <span class="text-purple-400 text-base font-medium">
-                                        {{ edit.user.name.substring(0, 20) }}
-                                    </span>
-                                                            <span class="text-gray-500 text-sm">👤</span>
-                                                        </div>
-                                                    </template>
-                                                    <template v-slot:text>
-                                                        <div class="max-w-xs">
-                                                            <p class="font-medium text-gray-200 text-base">
-                                                                Комментарий:</p>
-                                                            <p class="text-gray-400 text-base italic">
-                                                                {{ edit.comment || 'Без комментария' }}
-                                                            </p>
-                                                        </div>
-                                                    </template>
-                                                </MyTooltip>
-                                            </div>
-
-                                            <!-- Колонка 3: Когда отметили -->
-                                            <div class="text-right">
-                        <span
-                            class="text-gray-400 text-base font-mono flex items-center justify-end gap-1.5 whitespace-nowrap">
-                            <span>🕐</span>
-                            {{ formatTime(edit.created_at) }}
-                        </span>
-                                            </div>
-                                        </li>
-                                    </ul>
-                                </div>
+                                <p v-if="bossHistory.length === 0" class="py-6 text-center text-gray-400">
+                                    История пуста
+                                </p>
+                                <ul v-else class="max-h-[350px] space-y-2 overflow-y-auto py-3">
+                                    <li v-for="edit in bossHistory" :key="edit.id"
+                                        class="rounded-lg border border-gray-700 bg-gray-800 p-3">
+                                        <div class="flex flex-wrap items-baseline justify-between gap-2">
+                                            <time :datetime="edit.new_time_to_death" class="font-mono text-blue-300">
+                                                {{ formatTime(edit.new_time_to_death) }}
+                                            </time>
+                                            <span class="font-medium text-gray-200">{{ edit.user?.name ?? '—' }}</span>
+                                            <time :datetime="edit.created_at" class="text-sm text-gray-400">
+                                                {{ formatTime(edit.created_at) }}
+                                            </time>
+                                        </div>
+                                        <p v-if="edit.comment" class="mt-2 break-words text-sm text-gray-300">
+                                            {{ edit.comment }}
+                                        </p>
+                                    </li>
+                                </ul>
 
                                 <DialogFooter class="border-t border-gray-700 pt-3">
                                     <DialogClose as-child>
@@ -600,11 +385,7 @@ const isUseDieBtn = (boss) => {
         </div>
     </AuthenticatedLayout>
 </template>
-<style>
-#radix-vue-tabs-v-6-trigger-showed {
-
-}
-
+<style scoped>
 .simple-bg {
     background: #4b3458;
 }
@@ -619,88 +400,5 @@ const isUseDieBtn = (boss) => {
 
 .lost-bg {
     background: none;
-}
-
-/* Стили для кастомного скроллбара */
-.custom-scrollbar::-webkit-scrollbar {
-    width: 4px;
-}
-
-.custom-scrollbar::-webkit-scrollbar-track {
-    background: rgba(75, 85, 99, 0.2);
-    border-radius: 10px;
-}
-
-.custom-scrollbar::-webkit-scrollbar-thumb {
-    background: linear-gradient(to bottom, #60a5fa, #a78bfa);
-    border-radius: 10px;
-}
-
-.custom-scrollbar::-webkit-scrollbar-thumb:hover {
-    background: linear-gradient(to bottom, #3b82f6, #8b5cf6);
-}
-
-/* Анимация появления элементов списка */
-.custom-scrollbar li {
-    animation: fadeInSlide 0.25s ease-out forwards;
-    opacity: 0;
-}
-
-.custom-scrollbar li:nth-child(1) {
-    animation-delay: 0.03s;
-}
-
-.custom-scrollbar li:nth-child(2) {
-    animation-delay: 0.06s;
-}
-
-.custom-scrollbar li:nth-child(3) {
-    animation-delay: 0.09s;
-}
-
-.custom-scrollbar li:nth-child(4) {
-    animation-delay: 0.12s;
-}
-
-.custom-scrollbar li:nth-child(5) {
-    animation-delay: 0.15s;
-}
-
-.custom-scrollbar li:nth-child(6) {
-    animation-delay: 0.18s;
-}
-
-.custom-scrollbar li:nth-child(7) {
-    animation-delay: 0.21s;
-}
-
-.custom-scrollbar li:nth-child(8) {
-    animation-delay: 0.24s;
-}
-
-.custom-scrollbar li:nth-child(9) {
-    animation-delay: 0.27s;
-}
-
-.custom-scrollbar li:nth-child(10) {
-    animation-delay: 0.3s;
-}
-
-@keyframes fadeInSlide {
-    from {
-        opacity: 0;
-        transform: translateY(8px);
-    }
-    to {
-        opacity: 1;
-        transform: translateY(0);
-    }
-}
-
-/* Улучшение читаемости для мониторов */
-@media (min-width: 1920px) {
-    .custom-scrollbar li {
-        font-size: 1.1rem !important;
-    }
 }
 </style>
